@@ -1,0 +1,5 @@
+{
+  "about": "Fictional patients with the risk returned by the FMF online calculator. Entered by hand. The built-in engine must match these before it is switched on.",
+  "tolerancePercent": 5,
+  "cases": []
+}
