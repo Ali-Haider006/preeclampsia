@@ -11,7 +11,8 @@ Research prototype of a two-minute preeclampsia risk screen for the first antena
 
 ## What it does not do yet
 
-- It does not calculate the FMF risk. `src/engine/fmf.ts` is a stub. The engine will be written from the published papers and switched on only when it matches the FMF calculator on every case in `golden/answer-key.json`.
+- It does not show a built-in FMF risk yet. `src/engine/fmf.ts` implements the published competing-risks model (prior from maternal factors, update from MoM values) and agrees with an independent implementation on 36 fictional cases (`golden/reference-independent.json`). It stays switched off in the interface until it also matches the FMF calculator on `golden/answer-key.json`.
+- It does not convert raw blood pressure, Doppler or PlGF readings to MoM values. Those equations (Tan 2018, Appendix S1) are not implemented.
 - Signed-in testers can save fictional test cases and send feedback (Supabase, email-link sign-in). Without sign-in, nothing is stored.
 
 ## Run
