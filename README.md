@@ -12,7 +12,7 @@ Research prototype of a two-minute preeclampsia risk screen for the first antena
 ## What it does not do yet
 
 - It does not calculate the FMF risk. `src/engine/fmf.ts` is a stub. The engine will be written from the published papers and switched on only when it matches the FMF calculator on every case in `golden/answer-key.json`.
-- It does not store anything. `supabase/migrations/0001_init.sql` holds the schema for saved fictional test cases; it is not wired to the interface yet.
+- Signed-in testers can save fictional test cases and send feedback (Supabase, email-link sign-in). Without sign-in, nothing is stored.
 
 ## Run
 

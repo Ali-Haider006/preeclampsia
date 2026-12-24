@@ -1,11 +1,14 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { assess, emptyVisit, gestationText, timingAdvice } from './engine/guidelines'
 import type { Level, VisitInput } from './engine/guidelines'
 import { SAMPLES } from './samples'
 import type { Outcome } from './samples'
+import { supabase } from './lib/supabase'
+import { errText, fetchCases, patchCase, sendFeedback, upsertCase } from './lib/store'
 
 interface Entry {
+  id?: string
   form: VisitInput
   ga: number | null
   result: Level
@@ -36,14 +39,69 @@ const toEntry = (form: VisitInput, secs: number | null, aspirin: boolean, outcom
   const r = assess(form)
   return { form, ga: r.ga, result: r.overall, secs, aspirin, outcome }
 }
+const sampleEntries = (): Entry[] => SAMPLES.map((s) => toEntry(s.form, s.secs, s.aspirin, s.outcome))
 const fmtSecs = (s: number | null) => (s === null ? '' : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`)
 
 export default function App() {
   const [form, setForm] = useState<VisitInput>(SAMPLES[1].form)
-  const [patients, setPatients] = useState<Entry[]>(() => SAMPLES.map((s) => toEntry(s.form, s.secs, s.aspirin, s.outcome)))
+  const [patients, setPatients] = useState<Entry[]>(sampleEntries)
   const [msg, setMsg] = useState('')
   const startedAt = useRef<number | null>(null)
   const seq = useRef(4)
+  const [user, setUser] = useState<string | null>(null)
+  const [email, setEmail] = useState('')
+  const [authMsg, setAuthMsg] = useState('')
+  const [feedback, setFeedback] = useState('')
+  const [feedbackMsg, setFeedbackMsg] = useState('')
+
+  useEffect(() => {
+    if (!supabase) return
+    supabase.auth.getSession().then(({ data }) => setUser(data.session?.user.email ?? null))
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => setUser(session?.user.email ?? null))
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  useEffect(() => {
+    let live = true
+    if (!user) {
+      setPatients(sampleEntries())
+      return
+    }
+    fetchCases()
+      .then((rows) => { if (live) setPatients(rows.map((row) => ({ ...toEntry(row.input, row.secs, row.aspirin, row.outcome), id: row.id }))) })
+      .catch((err) => { if (live) setMsg(errText(err)) })
+    return () => { live = false }
+  }, [user])
+
+  const sendLink = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!supabase) return
+    const address = email.trim()
+    setAuthMsg('Sending the link.')
+    const { error } = await supabase.auth.signInWithOtp({ email: address, options: { emailRedirectTo: window.location.origin } })
+    setAuthMsg(error ? `Could not send the link: ${error.message}` : `Check ${address} for a sign-in link.`)
+  }
+  const signOut = async () => {
+    if (supabase) await supabase.auth.signOut()
+    setAuthMsg('')
+  }
+  const submitFeedback = async (e: FormEvent) => {
+    e.preventDefault()
+    const body = feedback.trim()
+    if (!body) return
+    try {
+      await sendFeedback(body)
+      setFeedback('')
+      setFeedbackMsg('Feedback sent. Thank you.')
+    } catch (err) {
+      setFeedbackMsg(`Could not send: ${errText(err)}`)
+    }
+  }
+  const change = (i: number, patch: Partial<Pick<Entry, 'aspirin' | 'outcome'>>) => {
+    const target = patients[i]
+    setPatients((ps) => ps.map((q, j) => (j === i ? { ...q, ...patch } : q)))
+    if (user && target.id) patchCase(target.id, patch).catch((err) => setMsg(`Could not save the change: ${errText(err)}`))
+  }
   const r = useMemo(() => assess(form), [form])
 
   const touch = () => {
@@ -60,17 +118,23 @@ export default function App() {
     </div>
   )
 
-  const save = (e: FormEvent) => {
+  const save = async (e: FormEvent) => {
     e.preventDefault()
     const secs = startedAt.current === null ? null : Math.round((Date.now() - startedAt.current) / 1000)
-    const i = patients.findIndex((p) => p.form.pid !== '' && p.form.pid === form.pid)
-    if (i >= 0) {
-      setPatients(patients.map((p, j) => (j === i ? toEntry(form, p.secs, p.aspirin, p.outcome) : p)))
-      setMsg(`Updated ${form.pid}.`)
-    } else {
-      setPatients([...patients, toEntry(form, secs, false, 'pending')])
-      setMsg(`Saved${secs === null ? '' : ` in ${fmtSecs(secs)}`}.`)
+    const existing = patients.find((p) => p.form.pid !== '' && p.form.pid === form.pid)
+    const next: Entry = { ...toEntry(form, existing ? existing.secs : secs, existing?.aspirin ?? false, existing?.outcome ?? 'pending'), id: existing?.id }
+    if (user) {
+      if (form.pid.trim() === '') { setMsg('Add a study ID before saving.'); return }
+      try {
+        const row = await upsertCase({ study_id: form.pid, input: form, result: next.result, secs: next.secs, aspirin: next.aspirin, outcome: next.outcome })
+        next.id = row.id
+      } catch (err) {
+        setMsg(`Could not save: ${errText(err)}`)
+        return
+      }
     }
+    setPatients((ps) => (existing ? ps.map((p) => (p.form.pid === form.pid ? next : p)) : [...ps, next]))
+    setMsg(existing ? `Updated ${form.pid}.` : `Saved${secs === null ? '' : ` in ${fmtSecs(secs)}`}.`)
     startedAt.current = null
   }
   const newPatient = () => {
@@ -105,13 +169,33 @@ export default function App() {
           <h1>Preeclampsia booking screen</h1>
           <p>Enter history and blood pressure at the first antenatal visit. The result shows what the NICE checklist and the Pakistan SOGP 2022 guideline say for this woman.</p>
         </header>
+        {supabase && (
+          <section className="card account">
+            {user ? (
+              <>
+                <span>Signed in as <b>{user}</b>. Your test cases are saved to your account.</span>
+                <button className="btn" type="button" onClick={signOut}>Sign out</button>
+              </>
+            ) : (
+              <>
+                <span>Sign in to keep your test cases between visits.</span>
+                <form onSubmit={sendLink}>
+                  <label htmlFor="a-email" className="hint" style={{ margin: 0 }}>Email</label>
+                  <input id="a-email" type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                  <button className="btn primary" type="submit">Email me a sign-in link</button>
+                </form>
+              </>
+            )}
+            {authMsg && <span className="hint" role="status" style={{ margin: 0, flexBasis: '100%' }}>{authMsg}</span>}
+          </section>
+        )}
         <div className="grid">
           <form className="card" onSubmit={save} autoComplete="off">
             <h2>This visit</h2>
             <fieldset>
               <legend>Patient</legend>
               <div className="row">
-                {field('pid', 'Study ID', { mode: 'text', basis: 130 })}
+                {field('pid', 'Study ID (made up)', { mode: 'text', basis: 130 })}
                 {field('age', 'Age (years)')}
                 {field('weight', 'Weight (kg)', { mode: 'decimal' })}
                 {field('height', 'Height (cm)')}
@@ -203,9 +287,9 @@ export default function App() {
                     <td className="num">{gestationText(p.ga)}</td>
                     <td><span className={`pill ${p.result}`}>{LABEL[p.result]}</span></td>
                     <td className="num">{fmtSecs(p.secs)}</td>
-                    <td><button type="button" className={`btn${p.aspirin ? ' on' : ''}`} aria-pressed={p.aspirin} onClick={() => setPatients(patients.map((q, j) => (j === i ? { ...q, aspirin: !q.aspirin } : q)))}>{p.aspirin ? 'Yes' : 'No'}</button></td>
+                    <td><button type="button" className={`btn${p.aspirin ? ' on' : ''}`} aria-pressed={p.aspirin} onClick={() => change(i, { aspirin: !p.aspirin })}>{p.aspirin ? 'Yes' : 'No'}</button></td>
                     <td>
-                      <select aria-label={`Outcome for ${p.form.pid}`} value={p.outcome} onChange={(e) => setPatients(patients.map((q, j) => (j === i ? { ...q, outcome: e.target.value as Outcome } : q)))}>
+                      <select aria-label={`Outcome for ${p.form.pid}`} value={p.outcome} onChange={(e) => change(i, { outcome: e.target.value as Outcome })}>
                         {OUTCOMES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                       </select>
                     </td>
@@ -214,8 +298,28 @@ export default function App() {
               </tbody>
             </table>
           </div>
-          <p className="sample">Demo-001 to Demo-003 are invented examples, and their FMF risk values are illustrative, not calculator output. Entries are kept only while this page is open.</p>
+          {user
+            ? <p className="sample">Saved to your account. Enter fictional patients only: never a real name, hospital number or other identifying detail.</p>
+            : <p className="sample">Demo-001 to Demo-003 are invented examples, and their FMF risk values are illustrative, not calculator output. Entries are kept only while this page is open.</p>}
         </section>
+
+        {supabase && (
+          <section className="card feedback">
+            <h2>Feedback</h2>
+            {user ? (
+              <form onSubmit={submitFeedback}>
+                <label htmlFor="fb-body" className="hint" style={{ margin: '0 0 6px', display: 'block' }}>What is wrong, missing or slow? Do not include patient details.</label>
+                <textarea id="fb-body" maxLength={4000} value={feedback} onChange={(e) => { setFeedback(e.target.value); setFeedbackMsg('') }} />
+                <div className="actions">
+                  <button className="btn primary" type="submit">Send feedback</button>
+                  <span className="hint" role="status" style={{ alignSelf: 'center', margin: 0 }}>{feedbackMsg}</span>
+                </div>
+              </form>
+            ) : (
+              <p className="says">Sign in above to send feedback.</p>
+            )}
+          </section>
+        )}
       </div>
     </>
   )
