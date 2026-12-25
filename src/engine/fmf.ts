@@ -5,8 +5,8 @@
 //                              with MoM values as defined in Tan MY et al. Ultrasound Obstet Gynecol 2018;52:186-95.
 //
 // STATUS: agrees with an independent implementation (golden/reference-independent.json).
-// NOT yet checked against the FMF online calculator, which remains the reference. Do not present
-// its output as a clinical result until golden/answer-key.json passes.
+// NOT checked against the FMF online calculator. The interface shows its output only as an
+// experimental estimate (see estimate.ts); do not present it as a clinical result.
 
 export const FMF_ENGINE_STATUS: 'pending' | 'validated' = 'pending'
 

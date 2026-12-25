@@ -30,7 +30,7 @@ legend{font-family:var(--display);font-weight:600;font-size:14px;text-transform:
 .row{display:flex;flex-wrap:wrap;gap:10px}
 .field{display:flex;flex-direction:column;gap:3px;flex:1 1 92px;min-width:0}
 .field label{font-size:12.5px;color:var(--muted)}
-.field input{width:100%;padding:8px 9px;border:1px solid var(--line);border-radius:7px;background:var(--paper);font-family:var(--mono)}
+.field input,.field select{width:100%;padding:8px 9px;border:1px solid var(--line);border-radius:7px;background:var(--paper);font-family:var(--mono)}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
 .chip{position:relative;cursor:pointer}
 .chip input{position:absolute;opacity:0;inset:0;cursor:pointer}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { assess, emptyVisit, gestationText, timingAdvice } from './engine/guidelines'
 import type { Level, VisitInput } from './engine/guidelines'
+import { ESTIMATE_LABEL, RACES, oneInText } from './engine/estimate'
 import { SAMPLES } from './samples'
 import type { Outcome } from './samples'
 import { supabase } from './lib/supabase'
@@ -20,14 +21,17 @@ interface Entry {
 const LABEL: Record<Level, string> = { up: 'Increased risk', review: 'Review', none: 'No increased risk found' }
 const OUTCOMES: Array<[Outcome, string]> = [['pending', 'Pending'], ['none', 'No preeclampsia'], ['term', 'Term preeclampsia'], ['preterm', 'Preterm preeclampsia']]
 
-type TextKey = 'pid' | 'age' | 'weight' | 'height' | 'gaw' | 'gad' | 's1' | 'd1' | 's2' | 'd2' | 'utpi' | 'fmf'
-type FlagKey = 'nulli' | 'prevhtn' | 'interval' | 'famhx' | 'multi' | 'chtn' | 'ckd' | 'autoimm' | 'diab'
+type TextKey = 'pid' | 'age' | 'weight' | 'height' | 'gaw' | 'gad' | 's1' | 'd1' | 's2' | 'd2' | 'utpi' | 'fmf' | 'prevga' | 'intyears' | 'mapmom' | 'utpimom' | 'plgfmom'
+type FlagKey = 'nulli' | 'prevhtn' | 'prevgh' | 'interval' | 'famhx' | 'famsis' | 'multi' | 'chtn' | 'ckd' | 'autoimm' | 'diab' | 'ivf'
 
 const HISTORY: Array<[FlagKey, string]> = [
   ['nulli', 'First pregnancy'],
-  ['prevhtn', 'High BP or preeclampsia in a previous pregnancy'],
+  ['prevhtn', 'Preeclampsia in a previous pregnancy'],
+  ['prevgh', 'Other high BP in a previous pregnancy'],
   ['interval', '10+ years since last pregnancy'],
-  ['famhx', 'Mother or sister had preeclampsia'],
+  ['famhx', 'Mother had preeclampsia'],
+  ['famsis', 'Sister had preeclampsia'],
+  ['ivf', 'Conceived by IVF'],
   ['multi', 'Twins or more'],
   ['chtn', 'Chronic hypertension'],
   ['ckd', 'Chronic kidney disease'],
@@ -68,7 +72,7 @@ export default function App() {
       return
     }
     fetchCases()
-      .then((rows) => { if (live) setPatients(rows.map((row) => ({ ...toEntry(row.input, row.secs, row.aspirin, row.outcome), id: row.id }))) })
+      .then((rows) => { if (live) setPatients(rows.map((row) => ({ ...toEntry({ ...emptyVisit, ...row.input }, row.secs, row.aspirin, row.outcome), id: row.id }))) })
       .catch((err) => { if (live) setMsg(errText(err)) })
     return () => { live = false }
   }, [user])
@@ -147,16 +151,22 @@ export default function App() {
       'Preeclampsia booking screen (research prototype)', `ID: ${form.pid}`, `Gestation: ${gestationText(r.ga)}`,
       `BMI: ${r.bmi ? r.bmi.toFixed(1) : 'not recorded'}, MAP: ${r.map ? `${r.map.toFixed(1)} mmHg` : 'not recorded'}`,
       `Result: ${LABEL[r.overall]}`, `NICE checklist: ${r.nice === 'up' ? 'positive' : 'negative'} (${r.high.length} high, ${r.moderate.length} moderate)`,
-      `High: ${r.high.join('; ') || 'none'}`, `Moderate: ${r.moderate.join('; ') || 'none'}`, `FMF risk: ${r.fmf ? `1 in ${r.fmf}` : 'not entered'}`,
+      `High: ${r.high.join('; ') || 'none'}`, `Moderate: ${r.moderate.join('; ') || 'none'}`, `FMF risk (typed in): ${r.fmf ? `1 in ${r.fmf}` : 'not entered'}`,
+      `Model estimate, preterm preeclampsia: ${r.est.n37 === null ? 'not calculated' : `${oneInText(r.est.n37)} from ${r.est.used.join(', ')}`}`,
+      `(${ESTIMATE_LABEL}.)`,
     ].join('\n')
     try { await navigator.clipboard.writeText(text); setMsg('Summary copied.') } catch { setMsg('Copy was blocked by the browser.') }
   }
 
+  const riskName = r.riskSource === 'model' ? 'The experimental model estimate' : 'The FMF risk'
+  const riskLower = `${riskName.charAt(0).toLowerCase()}${riskName.slice(1)}`
   const why = {
-    up: r.sogp === 'up' ? 'FMF risk is at or above the 1 in 100 cut-off.' : 'Positive on the checklist. Enter the FMF risk to complete the SOGP pathway.',
-    review: 'The checklist is positive but the FMF risk is below the cut-off. The two methods disagree.',
-    none: r.sogp === 'wait' ? 'Nothing found on the checklist. The FMF risk has not been entered.' : 'Negative on the checklist and below the FMF cut-off.',
+    up: r.sogp === 'up' ? `${riskName} is at or above the 1 in 100 cut-off.` : 'Positive on the checklist. A risk that includes blood pressure is needed to complete the SOGP pathway.',
+    review: `The checklist is positive but ${riskLower} is below the cut-off. The two methods disagree.`,
+    none: r.sogp === 'wait' ? 'Nothing found on the checklist. No risk that includes blood pressure has been entered.' : `Negative on the checklist, and ${riskLower} is below the cut-off.`,
   }[r.overall]
+  const riskText = r.riskSource === 'model' ? oneInText(r.risk) : `1 in ${r.fmf}`
+  const parous = !form.nulli
   const inWindow = r.ga !== null && r.ga >= 77 && r.ga < 98
   const flagged = patients.filter((p) => p.result !== 'none').length
   const onAspirin = patients.filter((p) => p.aspirin).length
@@ -167,7 +177,7 @@ export default function App() {
       <div className="wrap">
         <header className="top">
           <h1>Preeclampsia booking screen</h1>
-          <p>Enter history and blood pressure at the first antenatal visit. The result shows what the NICE checklist and the Pakistan SOGP 2022 guideline say for this woman.</p>
+          <p>Enter history and blood pressure at the first antenatal visit. The result shows what the NICE checklist and the Pakistan SOGP 2022 guideline say for this woman, with an experimental risk estimate from the published competing-risks model.</p>
         </header>
         {supabase && (
           <section className="card account">
@@ -201,6 +211,12 @@ export default function App() {
                 {field('height', 'Height (cm)')}
                 {field('gaw', 'Gestation (weeks)')}
                 {field('gad', '+ days')}
+                <div className="field" style={{ flexBasis: 170 }}>
+                  <label htmlFor="f-race">Racial origin</label>
+                  <select id="f-race" value={form.race} onChange={(e) => { touch(); setForm((f) => ({ ...f, race: e.target.value })) }}>
+                    {RACES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                  </select>
+                </div>
               </div>
               <div className="derived">
                 <span>BMI <b className="num">{r.bmi ? r.bmi.toFixed(1) : ''}</b></span>
@@ -217,6 +233,15 @@ export default function App() {
                   </label>
                 ))}
               </div>
+              {parous && (
+                <>
+                  <div className="row" style={{ marginTop: 10 }}>
+                    {field('prevga', 'Gestation at last delivery (weeks)', { basis: 200 })}
+                    {!form.prevhtn && field('intyears', 'Years from last delivery to this conception', { mode: 'decimal', basis: 240 })}
+                  </div>
+                  <p className="hint">Needed for the model estimate. Count only deliveries at 24 weeks or later; if there were none, tap First pregnancy.</p>
+                </>
+              )}
             </fieldset>
             <fieldset>
               <legend>Blood pressure (mmHg)</legend>
@@ -231,10 +256,16 @@ export default function App() {
             <fieldset>
               <legend>Optional, if available</legend>
               <div className="row">
-                {field('utpi', 'Uterine artery PI (mean)', { mode: 'decimal' })}
+                {field('mapmom', 'MAP MoM', { mode: 'decimal' })}
+                {field('utpimom', 'Uterine artery PI MoM', { mode: 'decimal', basis: 150 })}
+                {field('plgfmom', 'PlGF MoM', { mode: 'decimal' })}
+              </div>
+              <p className="hint">Enter MoM values only if your ultrasound or laboratory system reports them. This prototype cannot yet convert mmHg or raw PI to MoM, so the blood pressure above is not part of the estimate.</p>
+              <div className="row">
+                {field('utpi', 'Uterine artery PI (mean, raw)', { mode: 'decimal', basis: 170 })}
                 {field('fmf', 'FMF risk of preterm preeclampsia: 1 in', { basis: 190 })}
               </div>
-              <p className="hint">This prototype does not calculate the FMF risk yet. Run the values above through the free <a href="https://courses.fetalmedicine.com/calculator/pe?locale=en">FMF calculator</a> and enter its result here.</p>
+              <p className="hint">If you have run this woman through the current calculator at <a href="https://fetalmedicine.org">fetalmedicine.org</a> (Calculators, then Preeclampsia), enter its result here. It takes precedence over the built-in estimate.</p>
             </fieldset>
             <div className="actions">
               <button className="btn primary" type="submit">Save to follow-up list</button>
@@ -259,10 +290,24 @@ export default function App() {
               <p className="says">Rule: 1 or more high, or 2 or more moderate. {r.nice === 'up' ? <b>NICE advises aspirin 75 to 150 mg daily from 12 weeks until birth.</b> : 'NICE does not advise aspirin on these factors.'}</p>
             </div>
             <div className="rule">
-              <header><h4>SOGP 2022 pathway (Pakistan)</h4><span className={`pill ${r.sogp}`}>{{ up: 'High risk', none: 'Below cut-off', wait: 'Needs FMF risk' }[r.sogp]}</span></header>
-              {r.sogp === 'wait' && <p className="says">SOGP asks for a risk from maternal factors plus mean arterial pressure at least, with a cut-off of 1 in 100. {r.map && <>Mean arterial pressure is <b className="num">{r.map.toFixed(1)} mmHg</b>. </>}Enter the FMF calculator result to finish this step.</p>}
-              {r.sogp === 'up' && <p className="says">FMF risk <b className="num">1 in {r.fmf}</b> is at or above 1 in 100. <b>SOGP advises aspirin 150 mg at bedtime, started before 16 weeks and continued to 36 weeks, and calcium 1 g daily from week 16.</b></p>}
-              {r.sogp === 'none' && <p className="says">FMF risk <b className="num">1 in {r.fmf}</b> is below the 1 in 100 cut-off. SOGP does not advise aspirin on this result.</p>}
+              <header><h4>Published model estimate</h4><span className="pill wait">Experimental</span></header>
+              {r.est.blocked && <p className="says">{r.est.blocked}</p>}
+              {!r.est.blocked && r.est.n37 === null && <p className="says">Still needed: {r.est.needs.join(', ')}.</p>}
+              {r.est.n37 !== null && (
+                <>
+                  <p className="says">Delivery with preeclampsia before 37 weeks: <b className="num">{oneInText(r.est.n37)}</b></p>
+                  <p className="says">Before 34 weeks: <b className="num">{oneInText(r.est.n34)}</b>. Before 32 weeks: <b className="num">{oneInText(r.est.n32)}</b>.</p>
+                  <p className="says">Calculated from {r.est.used.join(', ')}.{!r.est.includesMap && ' Blood pressure is not included, so this figure is not compared with the SOGP cut-off.'}</p>
+                </>
+              )}
+              {r.est.notes.map((n) => <p className="says" key={n}>{n}</p>)}
+              <p className="src" style={{ marginTop: 6 }}>{ESTIMATE_LABEL}. Competing-risks model, Wright et al. 2015 and 2020.</p>
+            </div>
+            <div className="rule">
+              <header><h4>SOGP 2022 pathway (Pakistan)</h4><span className={`pill ${r.sogp}`}>{{ up: 'High risk', none: 'Below cut-off', wait: 'Needs a risk with blood pressure' }[r.sogp]}</span></header>
+              {r.sogp === 'wait' && <p className="says">SOGP asks for a risk from maternal factors plus mean arterial pressure at least, with a cut-off of 1 in 100. {r.map && <>Mean arterial pressure is <b className="num">{r.map.toFixed(1)} mmHg</b>. </>}Enter a MAP MoM or the FMF calculator result to finish this step.</p>}
+              {r.sogp === 'up' && <p className="says">{riskName} <b className="num">{riskText}</b> is at or above 1 in 100. <b>SOGP advises aspirin 150 mg at bedtime, started before 16 weeks and continued to 36 weeks, and calcium 1 g daily from week 16.</b></p>}
+              {r.sogp === 'none' && <p className="says">{riskName} <b className="num">{riskText}</b> is below the 1 in 100 cut-off. SOGP does not advise aspirin on this result.</p>}
             </div>
             <div className="rule">
               <header><h4>Timing</h4></header>
